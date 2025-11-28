@@ -3,7 +3,7 @@
  *
  * This constant sets the data transfer rate for the serial port,
  */
-const unsigned long SERIAL_BAUD = 9600;
+const unsigned long SERIAL_BAUD = 115200;
 
 /**
  * @brief The delay in milliseconds after serial communication is initialized.
@@ -12,9 +12,14 @@ const unsigned long SERIAL_BAUD = 9600;
  * allowing the serial connection to stabilize before any data transmission begins.
  * It can be useful to ensure that the connected device is ready to receive commands or data.
  */
-const unsigned long DELAY_AFTER_SERIAL_INITIALIZED = 100;
+const unsigned long DELAY_AFTER_SERIAL_INITIALIZED = 2000;
 
 /**
  * @brief The pin where the Neo Pixel LED is connected to.
  */
-const unsigned int LED_PIN = LED_BUILTIN;
+const unsigned int LED_PIN = 38;
+
+/**
+ * @brief The number of Neo Pixel LEDs in the setup.
+ */
+const unsigned int NUM_LEDS = 1;

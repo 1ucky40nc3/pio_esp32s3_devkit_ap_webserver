@@ -1,140 +1,102 @@
 #include <Arduino.h>
+#include <Adafruit_NeoPixel.h>
 #include <WiFi.h>
-#include <WebServer.h>
-#include <ArduinoJson.h>
-#include <LittleFS.h> // Changed from <SPIFFS.h>
-#include <led.h>
-#include <config.h>
-#include <secrets.h>
+#include <ESPAsyncWebServer.h>
+#include "svelteesp32.h"
+#include "config.h"
+#include "secrets.h"
 
-WebServer server(80);
+#define LED_TYPE_SETTING (NEO_GRB + NEO_KHZ800)
 
-// A new function to handle all static file requests, including the root URL.
-void handleStaticFile()
+Adafruit_NeoPixel pixel(NUM_LEDS, LED_PIN, LED_TYPE_SETTING);
+
+AsyncWebServer server(80);
+
+// --- State and Flags ---
+// Flag to ensure Svelte initialization runs only once
+bool svelteFilesInitialized = false;
+
+// --- LED Control Functions (Assuming NEO_GRB format) ---
+
+void setPixelBlue()
 {
-  String path = server.uri();
-
-  // If the path is the root URL "/", serve index.html
-  if (path.endsWith("/"))
-  {
-    path += "index.html";
-  }
-
-  String dataType = "text/plain";
-  if (path.endsWith(".html"))
-  {
-    dataType = "text/html";
-  }
-  else if (path.endsWith(".js"))
-  {
-    dataType = "application/javascript";
-  }
-  else if (path.endsWith(".css"))
-  {
-    dataType = "text/css";
-  }
-  else if (path.endsWith(".json"))
-  {
-    dataType = "application/json";
-  }
-  // Add more file types as needed
-
-  // Check if the requested file exists in LittleFS
-  if (LittleFS.exists(path))
-  {
-    File file = LittleFS.open(path, "r");
-    server.streamFile(file, dataType);
-    file.close();
-  }
-  else
-  {
-    // If the file does not exist, serve index.html as a fallback.
-    // This is crucial for single-page applications like SvelteKit.
-    File file = LittleFS.open("/index.html", "r");
-    if (file)
-    {
-      server.streamFile(file, "text/html");
-      file.close();
-    }
-    else
-    {
-      // If even index.html doesn't exist, send a 404 Not Found error.
-      server.send(404, "text/plain", "404: Not Found");
-    }
-  }
+  pixel.setPixelColor(0, pixel.Color(0, 0, 255)); // Blue
+  pixel.show();
 }
 
-void handleLedGreenGet()
+void setPixelGreen()
 {
-  StaticJsonDocument<200> doc;
-  doc["ledState"] = "green";
-
-  String jsonOutput;
-  serializeJson(doc, jsonOutput);
-  turnLEDGreen(LED_PIN);
-  server.send(200, "application/json", jsonOutput);
-  Serial.println("Handle LED green GET");
+  pixel.setPixelColor(0, pixel.Color(255, 0, 0)); // Green
+  pixel.show();
 }
 
-void handleLedOffGet()
+void setPixelRed()
 {
-  StaticJsonDocument<200> doc;
-  doc["ledState"] = "off";
-
-  String jsonOutput;
-  serializeJson(doc, jsonOutput);
-  turnLEDOff(LED_PIN);
-  Serial.println("Handle LED off GET");
+  pixel.setPixelColor(0, pixel.Color(0, 255, 0)); // Red
+  pixel.show();
 }
 
 void setup()
 {
-  Serial.begin(SERIAL_BAUD);
-  delay(DELAY_AFTER_SERIAL_INITIALIZED); // Give time for serial monitor to connect
 
-  // Initialize LittleFS, and format if mount fails.
-  if (!LittleFS.begin())
+  Serial.begin(SERIAL_BAUD);
+  // CRITICAL FIX FOR USB ENUMERATION:
+  delay(DELAY_AFTER_SERIAL_INITIALIZED);
+
+  // CRITICAL FIX FOR NATIVE USB CDC: Wait for the port to be fully enumerated.
+  int wait_count = 0;
+  while (!Serial && wait_count < 50)
   {
-    Serial.println("Mounting LittleFS failed. Attempting to format...");
-    if (LittleFS.format())
-    {
-      Serial.println("LittleFS formatted successfully. Rebooting to remount.");
-      delay(1000);
-      ESP.restart();
-    }
-    else
-    {
-      Serial.println("LittleFS format failed! An error has occurred.");
-      return;
-    }
+    delay(100);
+    wait_count++;
   }
 
-  Serial.println("LittleFS mounted successfully.");
+  Serial.println("\n--- Starting Web Server Setup ---");
+  Serial.printf("Heap before any init: %lu\n", ESP.getFreeHeap());
 
-  // Set the Wi-Fi mode to Access Point
-  WiFi.mode(WIFI_AP);
+  // 1. Initialize Pixel and indicate bootup state (BLUE)
+  pixel.begin();
+  setPixelBlue();
 
-  // Start the AP with the specified SSID and password
-  WiFi.softAP(WIFI_SSID, WIFI_PASSWORD);
+  // 2. Start Access Point (Creates the Wi-Fi network)
+  // FIX: Using WiFi.softAP() instead of WiFi.begin()
+  Serial.printf("Starting Access Point: %s\n", WIFI_SSID);
 
-  // Print the details
-  Serial.print("AP IP address: ");
-  Serial.println(WiFi.softAPIP());
-  Serial.print("AP SSID: ");
-  Serial.println(WIFI_SSID);
+  if (WiFi.softAP(WIFI_SSID, WIFI_PASSWORD))
+  {
+    IPAddress ip = WiFi.softAPIP();
+    Serial.printf("AP Started! IP Address: %s\n", ip.toString().c_str());
+  }
+  else
+  {
+    Serial.println("AP Failed to start!");
+  }
 
-  server.on("/led/green", HTTP_GET, handleLedGreenGet);
-  server.on("/led/off", HTTP_GET, handleLedOffGet);
+  // 3. Initialize AsyncWebServer (CRITICAL STEP - Clean Heap)
+  server.begin();
+  Serial.printf("Heap after server.begin() (LwIP resources allocated): %lu\n", ESP.getFreeHeap());
 
-  // Use a catch-all handler for any URI that is not specifically defined.
-  // This is where all the static files will be served from.
-  server.onNotFound(handleStaticFile);
-
-  server.begin(); // Start the server
-  Serial.println("HTTP server started");
+  // Change LED to GREEN to indicate the core server is running
+  setPixelGreen();
 }
 
 void loop()
 {
-  server.handleClient();
+  // 4. Delayed Initialization of Large Assets (Svelte Files)
+  // This runs only once, after the network stack is stable.
+  if (!svelteFilesInitialized)
+  {
+    Serial.println("Initializing large Svelte static files in loop()...");
+
+    Serial.printf("Heap before Svelte init: %lu\n", ESP.getFreeHeap());
+
+    // CRITICAL FIX: The memory-intensive file registration happens here.
+    initSvelteStaticFiles(&server);
+
+    svelteFilesInitialized = true;
+
+    Serial.printf("Heap after Svelte init: %lu\n", ESP.getFreeHeap());
+
+    Serial.println("Static files loaded. Web server fully operational.");
+  }
 }
